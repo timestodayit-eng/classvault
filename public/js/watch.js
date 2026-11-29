@@ -209,6 +209,9 @@
   const toggle = () => { if (v.paused) play(); else { pauseReason = 'user'; v.pause(); } };
   function play() { hideOv(); player.classList.remove('blurred'); v.play().catch(() => {}); }
   function forcePause(reason) { if (!v.paused) { pauseReason = reason; v.pause(); } }
+  // polls (extras.js) pause the video while a poll pops up, then let it continue
+  window.addEventListener('cv:pause', (e) => forcePause((e.detail && e.detail.reason) || 'poll'));
+  window.addEventListener('cv:play', () => { if (!killed) play(); });
   $('pp').onclick = toggle; $('big').onclick = play; $('shield').onclick = toggle;
   $('shield').ondblclick = () => $('fs').click();
   $('back').onclick = () => { v.currentTime = Math.max(0, v.currentTime - 10); };
@@ -289,7 +292,7 @@
     const blocked = k === 'f12' || (mod && ['s', 'u', 'p', 'c', 'a', 'o'].includes(k)) || (mod && e.shiftKey && ['i', 'j', 'c', 's', 'k', 'e', 'm'].includes(k)) ||
       (e.metaKey && e.altKey && ['i', 'j', 'c', 'u'].includes(k)) || (e.metaKey && e.shiftKey && ['3', '4', '5', '6'].includes(k)) || (e.ctrlKey && e.altKey && k === 'i');
     if (blocked) { e.preventDefault(); log('blocked_key', { key: (mod ? 'Ctrl+' : '') + (e.shiftKey ? 'Shift+' : '') + e.key }); blurBriefly(); return; }
-    if (e.target.closest && e.target.closest('input,textarea,select,button,label,#extras')) return;
+    if (e.target.closest && e.target.closest('input,textarea,select,button,label,#extras,.pollpop')) return;
     if (k === ' ' || k === 'k') { e.preventDefault(); toggle(); }
     else if (k === 'arrowright') v.currentTime = Math.min(duration, v.currentTime + 5);
     else if (k === 'arrowleft') v.currentTime = Math.max(0, v.currentTime - 5);

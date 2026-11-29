@@ -135,6 +135,7 @@ function shell() {
         <a href="#/leaderboard" data-r="leaderboard">🏆 লিডারবোর্ড</a>
         <a href="#/questions" data-r="questions">❓ প্রশ্ন <span class="badge" id="qBadge" style="display:none"></span></a>
         <a href="#/quiz" data-r="quiz">📝 কুইজ লিডারবোর্ড</a>
+        <a href="#/polls" data-r="polls">📊 পোল</a>
         <a href="#/allow" data-r="allow">👮 লগইন তালিকা</a>
         <a href="#/settings" data-r="settings">⚙️ সেটিংস</a>
       </nav>
@@ -163,6 +164,7 @@ async function route() {
     else if (r === 'allow') await viewAllow(main);
     else if (r === 'questions') await viewQuestions(main, id || 'open');
     else if (r === 'quiz') await viewQuizBoard(main, id || 'overall');
+    else if (r === 'polls') await viewPolls(main);
     else if (r === 'leaderboard') await viewLeaderboard(main, id || 'overall');
     else if (r === 'student') await viewStudent(main, id);
     else if (r === 'video') await viewVideoReport(main, id);
@@ -217,9 +219,9 @@ async function viewVideos(main) {
         <button class="btn danger sm" onclick="delClass(${c.id})">মুছুন</button></div></div>
         ${vs.map(v => `<div class="vrow"><div class="vthumb" style="background-image:url(/api/thumb/${v.id})"></div>
           <div><b>${esc(v.title)}</b> ${v.source === 'youtube' ? '<span class="pill" style="background:#fee2e2;color:#b91c1c">▶ YouTube</span>' : ''}
-            <div class="vmeta">${v.status === 'ready' ? `<span>⏱ ${v.duration ? fmt(v.duration) : 'প্রথম বার চালালে জানা যাবে'}</span><span>👥 ${bn(v.viewers)} জন দেখেছে</span><span>👁 মোট ${bn(v.views)} বার</span><span>🔑 ${bn(v.access_count)} জনের অনুমতি</span>${v.share_enabled ? '' : '<span class="pill bad">লিংক বন্ধ</span>'}<span>✓ ${bn(v.completed)} জন শেষ করেছে</span><span>গড় ${pct(v.avg_percent)}</span>${v.quiz_count ? `<span>📝 ${bn(v.quiz_count)}টি কুইজ প্রশ্ন · ${bn(v.quiz_attempts)} জন দিয়েছে</span>` : ''}${v.open_questions ? `<a class="pill warn" href="#/questions/open">❓ ${bn(v.open_questions)}টি প্রশ্নের উত্তর বাকি</a>` : ''}`
+            <div class="vmeta">${v.status === 'ready' ? `<span>⏱ ${v.duration ? fmt(v.duration) : 'প্রথম বার চালালে জানা যাবে'}</span><span>👥 ${bn(v.viewers)} জন দেখেছে</span><span>👁 মোট ${bn(v.views)} বার</span><span>🔑 ${bn(v.access_count)} জনের অনুমতি</span>${v.share_enabled ? '' : '<span class="pill bad">লিংক বন্ধ</span>'}<span>✓ ${bn(v.completed)} জন শেষ করেছে</span><span>গড় ${pct(v.avg_percent)}</span>${v.quiz_count ? `<span>📝 ${bn(v.quiz_count)}টি কুইজ প্রশ্ন · ${bn(v.quiz_attempts)} জন দিয়েছে</span>` : ''}${v.poll_count ? `<a href="#/polls" onclick="pollFilter.video='${v.id}'">📊 ${bn(v.poll_count)}টি পোল · ${bn(v.poll_votes)}টি মতামত</a>` : ''}${v.open_questions ? `<a class="pill warn" href="#/questions/open">❓ ${bn(v.open_questions)}টি প্রশ্নের উত্তর বাকি</a>` : ''}`
               : v.status === 'processing' ? `<span class="pill warn">⏳ প্রসেস হচ্ছে ${v.job != null ? bn(v.job) + '%' : ''}</span>` : `<span class="pill bad">সমস্যা: ${esc(v.error)}</span>`}</div></div>
-          <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">${v.status === 'ready' ? `${v.share_enabled ? `<button class="btn sm" onclick="copyLink('${v.share_token}')">🔗 লিংক কপি</button>` : ''}<button class="btn ghost sm" onclick="quizEditor(${v.id})">📝 কুইজ${v.quiz_count ? ' (' + bn(v.quiz_count) + ')' : ''}</button><a class="btn ghost sm" href="#/video/${v.id}">শেয়ার ও রিপোর্ট</a>` : ''}<button class="btn danger sm" onclick="delVideo(${v.id})">মুছুন</button></div></div>`).join('')
+          <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">${v.status === 'ready' ? `${v.share_enabled ? `<button class="btn sm" onclick="copyLink('${v.share_token}')">🔗 লিংক কপি</button>` : ''}<button class="btn ghost sm" onclick="quizEditor(${v.id})">📝 কুইজ${v.quiz_count ? ' (' + bn(v.quiz_count) + ')' : ''}</button><button class="btn ghost sm" onclick="pollEditor(${v.id})">📊 পোল${v.poll_count ? ' (' + bn(v.poll_count) + ')' : ''}</button><a class="btn ghost sm" href="#/video/${v.id}">শেয়ার ও রিপোর্ট</a>` : ''}<button class="btn danger sm" onclick="delVideo(${v.id})">মুছুন</button></div></div>`).join('')
           || '<div class="muted" style="padding:16px 18px">এই ক্লাসে এখনো কোনো ভিডিও নেই</div>'}</div>`;
     }).join('') || '<div class="card" style="padding:30px;text-align:center" class="muted">প্রথমে একটি ক্লাস তৈরি করুন (যেমন: ক্লাস ১)</div>'}`;
   $('#addClass').onclick = () => {
@@ -503,6 +505,105 @@ window.quizEditor = async (videoId) => {
   draw();
 };
 
+// ---------------- poll editor (per video) ----------------
+const toSec = (t) => { t = String(t || '').trim().replace(/[০-৯]/g, d => '০১২৩৪৫৬৭৮৯'.indexOf(d)); if (!t) return '';
+  const parts = t.split(':').map(Number); if (parts.some(n => !Number.isFinite(n) || n < 0)) return NaN;
+  return parts.reduce((a, n) => a * 60 + n, 0); };
+window.pollEditor = async (videoId) => {
+  const [d, videos] = await Promise.all([api(`/api/admin/videos/${videoId}/polls`), api('/api/admin/videos')]);
+  const v = videos.find(x => x.id === videoId) || {};
+  const blank = () => ({ question: '', options: [{ t: '' }, { t: '' }], multi: false, at: '', must: false, show_results: true, allow_comment: false, active: true });
+  let items = d.items.length ? d.items.map(p => ({ id: p.id, question: p.question, options: p.options.map(o => ({ ...o })), multi: !!p.multi,
+    at: p.at_sec != null ? fmt(p.at_sec) : '', must: !!p.must, show_results: !!p.show_results, allow_comment: !!p.allow_comment, active: !!p.active, votes: p.votes })) : [blank()];
+  const m = modal(`<h2>📊 পোল: ${esc(v.title)}</h2>
+    <div class="muted" style="font-size:13px;margin-bottom:12px">পোলগুলো ভিডিওর নিচে দেখাবে। <b>সময়</b> দিলে (যেমন <b>2:30</b>) ভিডিও ঠিক ওই সময়ে পৌঁছালে ভিডিও থেমে পোলটি পপ-আপ হয়ে আসবে। সময় খালি রাখলে শুধু নিচে থাকবে।${v.duration ? ` ভিডিওর দৈর্ঘ্য ${fmt(v.duration)}।` : ''}</div>
+    <div id="plList"></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px"><button class="btn ghost" id="plAdd">＋ নতুন পোল</button><span style="flex:1"></span>
+    <button class="btn" id="plSave">সেভ করুন</button></div><div class="err" id="plErr"></div>`, true);
+  const sync = () => m.querySelectorAll('.qedit').forEach((el, n) => {
+    const it = items[n]; it.question = $('.qq', el).value; it.at = $('.pat', el).value;
+    it.options = [...el.querySelectorAll('.qo')].map((i, k) => ({ k: it.options[k] && it.options[k].k, t: i.value }));
+    for (const f of ['multi', 'must', 'show_results', 'allow_comment', 'active']) it[f] = $(`[data-f=${f}]`, el).checked;
+  });
+  const chk = (n, f, label, it) => `<label class="ptog"><input type="checkbox" data-f="${f}" ${it[f] ? 'checked' : ''}> ${label}</label>`;
+  const draw = () => {
+    $('#plList', m).innerHTML = items.map((it, n) => `<div class="qedit" style="${it.active ? '' : 'opacity:.6'}">
+      <div style="display:flex;gap:8px;align-items:center"><b>${bn(n + 1)}.</b><input class="input qq" value="${esc(it.question)}" placeholder="প্রশ্ন লিখুন, যেমন: আজকের ক্লাস কেমন লাগল?">
+        <button class="btn danger sm" onclick="this.dispatchEvent(new CustomEvent('pdel',{bubbles:true,detail:${n}}))" title="পোলটি বাদ দিন">✕</button></div>
+      ${it.votes ? `<div class="muted" style="font-size:12px;margin:4px 0 0 22px">${bn(it.votes)} জন মতামত দিয়েছে। লেখা বদলালে তাদের ভোট ঠিক থাকবে; কোনো অপশন মুছলে সেটার ভোট বাদ যাবে।</div>` : ''}
+      ${it.options.map((o, i) => `<div class="opt"><span class="muted" style="width:18px;text-align:center">${it.multi ? '☐' : '○'}</span><input class="input qo" value="${esc(o.t)}" placeholder="অপশন ${bn(i + 1)}">
+        ${it.options.length > 2 ? `<button class="btn ghost sm" onclick="this.dispatchEvent(new CustomEvent('podel',{bubbles:true,detail:[${n},${i}]}))" title="অপশন বাদ">−</button>` : ''}</div>`).join('')}
+      ${it.options.length < 8 ? `<button class="btn ghost sm" style="margin-top:8px" onclick="this.dispatchEvent(new CustomEvent('poadd',{bubbles:true,detail:${n}}))">＋ অপশন</button>` : ''}
+      <div class="pset">
+        <label class="ptog" style="gap:6px">⏱ পপ-আপের সময় <input class="input pat" value="${esc(it.at)}" placeholder="যেমন 2:30" style="width:110px;padding:6px 10px"></label>
+        ${chk(n, 'must', 'উত্তর না দিলে ভিডিও চলবে না', it)}
+        ${chk(n, 'multi', 'একাধিক অপশন বাছা যাবে', it)}
+        ${chk(n, 'show_results', 'ভোটের পর ফলাফল (%) দেখাবে', it)}
+        ${chk(n, 'allow_comment', 'মন্তব্য লেখার ঘর', it)}
+        ${chk(n, 'active', 'চালু', it)}
+      </div></div>`).join('')
+      || '<div class="muted" style="padding:10px 0">কোনো পোল নেই। সেভ করলে এই ভিডিওর সব পোল মুছে যাবে।</div>';
+  };
+  m.addEventListener('pdel', (e) => { sync(); const it = items[e.detail];
+    const go = () => { items.splice(e.detail, 1); draw(); };
+    if (it.votes) confirmBox(`এই পোলে ${it.votes} জন মতামত দিয়েছে। সেভ করলে সেগুলোও মুছে যাবে।`, go, 'হ্যাঁ, বাদ দিন'); else go(); });
+  m.addEventListener('podel', (e) => { sync(); const [n, i] = e.detail; items[n].options.splice(i, 1); draw(); });
+  m.addEventListener('poadd', (e) => { sync(); items[e.detail].options.push({ t: '' }); draw(); });
+  m.addEventListener('change', (e) => { if (e.target.dataset && (e.target.dataset.f === 'multi' || e.target.dataset.f === 'active')) { sync(); draw(); } });
+  $('#plAdd', m).onclick = () => { sync(); items.push(blank()); draw(); m.querySelector('.qedit:last-child .qq').focus(); };
+  $('#plSave', m).onclick = async () => {
+    sync(); $('#plErr', m).textContent = '';
+    const out = [];
+    for (const [n, it] of items.entries()) {
+      if (!it.question.trim() && !it.options.some(o => o.t.trim())) continue;
+      const at = toSec(it.at);
+      if (Number.isNaN(at)) return ($('#plErr', m).textContent = `${bn(n + 1)} নম্বর পোলের সময় ঠিক নেই। মিনিট:সেকেন্ড লিখুন, যেমন 2:30`);
+      out.push({ id: it.id, question: it.question, options: it.options.filter(o => o.t.trim()), multi: it.multi, at_sec: at, must: it.must,
+        show_results: it.show_results, allow_comment: it.allow_comment, active: it.active });
+    }
+    try { const r = await post(`/api/admin/videos/${videoId}/polls`, { items: out }, 'PUT'); m.remove(); toast(r.count ? `পোল সেভ হয়েছে (${bn(r.count)}টি)` : 'এই ভিডিওর পোল মুছে ফেলা হয়েছে'); route(); }
+    catch (er) { $('#plErr', m).textContent = er.message; }
+  };
+  draw();
+};
+
+// ---------------- poll results ----------------
+let pollFilter = { company: '', video: '' };
+async function viewPolls(main) {
+  await companiesReady;
+  const [d, videos] = await Promise.all([api('/api/admin/polls?' + new URLSearchParams(pollFilter)), api('/api/admin/videos')]);
+  const withPolls = videos.filter(v => v.poll_count);
+  const vSel = `<select class="input" id="plv" style="width:auto;min-width:220px"><option value="">সব ভিডিও</option>${withPolls.map(v => `<option value="${v.id}" ${String(v.id) === pollFilter.video ? 'selected' : ''}>${esc(v.class_name)} · ${esc(v.title)}</option>`).join('')}</select>`;
+  let lastVideo = null;
+  main.innerHTML = `<div class="head"><h1>📊 পোলের ফলাফল</h1><div style="display:flex;gap:8px;flex-wrap:wrap">${companySelect('plc', pollFilter.company)}${vSel}<a class="btn ghost" href="/api/admin/polls.csv">⬇ সব ভোট (CSV)</a></div></div>
+    ${d.items.map(p => {
+      const head = p.video_id !== lastVideo ? `<h3 style="margin:22px 0 10px">🎬 ${esc(p.class_name)} · ${esc(p.video_title)} <button class="btn ghost sm" onclick="pollEditor(${p.video_id})">✎ পোল এডিট</button></h3>` : '';
+      lastVideo = p.video_id;
+      const max = Math.max(0, ...Object.values(p.counts));
+      return `${head}<div class="card" style="padding:18px;margin-bottom:12px">
+        <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:flex-start">
+          <div><b style="font-size:16px">${esc(p.question)}</b>
+            <div class="muted" style="font-size:12.5px;margin-top:2px">${p.at_sec != null ? `⏱ ${fmt(p.at_sec)} এ পপ-আপ${p.must ? ' (বাধ্যতামূলক)' : ''}` : 'শুধু ভিডিওর নিচে'} · ${p.multi ? 'একাধিক বাছাই' : 'একটি বাছাই'}${p.active ? '' : ' · <span class="pill bad">বন্ধ</span>'}</div></div>
+          <span class="pill brand">👥 ${bn(p.total)} জন মতামত দিয়েছে</span></div>
+        <div style="margin-top:10px">${p.options.map(o => { const n = p.counts[o.k] || 0, pc = p.total ? 100 * n / p.total : 0;
+          return `<div class="pres ${n && n === max ? 'top' : ''}"><i style="width:${pc}%"></i><span>${esc(o.t)}</span><b>${bn(Math.round(pc))}% <small class="muted" style="font-weight:400">(${bn(n)} জন)</small></b></div>`; }).join('')}</div>
+        ${p.comments.length ? `<details style="margin-top:10px"><summary style="cursor:pointer;font-weight:600">💬 মন্তব্য (${bn(p.comments.length)})</summary>
+          ${p.comments.map(c => `<div class="qa-item"><div class="who">${esc(c.name)}${c.company ? ' · ' + esc(c.company) : ''} · ${ago(c.at)}</div><div class="body">${esc(c.comment)}</div></div>`).join('')}</details>` : ''}
+        ${p.total ? `<details style="margin-top:8px" ontoggle="if(this.open)pollVoters(${p.id}, this)"><summary style="cursor:pointer;font-weight:600">👥 কে কী দিয়েছে</summary><div class="pv muted" style="padding:8px 0">লোড হচ্ছে…</div></details>` : ''}
+      </div>`; }).join('') || `<div class="card" style="padding:30px">এখনো কোনো পোল নেই। 🎬 ক্লাস ও ভিডিও পেজে ভিডিওর পাশের "📊 পোল" বাটন থেকে পোল যোগ করুন।</div>`}`;
+  $('#plc').onchange = (e) => { pollFilter.company = e.target.value; route(); };
+  $('#plv').onchange = (e) => { pollFilter.video = e.target.value; route(); };
+  refreshTimer = setInterval(() => { if (!document.hidden && !document.querySelector('.modal-bg') && !main.querySelector('details[open]')) route(); }, 30000);
+}
+window.pollVoters = async (pid, el) => {
+  const box = el.querySelector('.pv'); if (box.dataset.done) return;
+  const d = await api(`/api/admin/polls/${pid}/voters`); box.dataset.done = 1; box.classList.remove('muted');
+  const rows = d.items.filter(byCo(pollFilter.company));
+  box.innerHTML = `<div class="scroll"><table><tr><th>নাম</th><th>কোম্পানি</th><th>উত্তর</th><th>মন্তব্য</th><th>কখন</th></tr>
+    ${rows.map(r => `<tr><td><a href="#/student/${r.student_id}">${esc(r.name)}</a><div class="muted" style="font-size:12px">${esc(r.phone)}</div></td><td>${co(r.company)}</td>
+      <td>${r.choices.map(c => `<span class="pill">${esc(c)}</span>`).join(' ')}</td><td style="max-width:260px;white-space:pre-wrap">${esc(r.comment || '')}</td><td class="muted">${ago(r.at)}</td></tr>`).join('') || '<tr><td colspan=5 class="muted">কেউ নেই</td></tr>'}</table></div>`;
+};
+
 // ---------------- quiz leaderboard ----------------
 let qzFilter = { company: '', video: '' };
 async function viewQuizBoard(main, tab = 'overall') {
@@ -577,6 +678,7 @@ async function renderBrand(el) {
       ${tog('qa_enabled', '❓ ভিডিওর নিচে প্রশ্ন করা চালু')}
       ${tog('quiz_enabled', '📝 ভিডিওর পরে কুইজ চালু')}
       ${tog('quiz_need_finish', '🔒 ভিডিও পুরো শেষ করার পরই কুইজ খুলবে')}
+      ${tog('poll_enabled', '📊 ভিডিওতে পোল (মতামত) চালু')}
     </div>
     <div>
       ${t('hero_title', 'লগইন পেজের বড় শিরোনাম', 2)}
@@ -604,7 +706,7 @@ async function renderBrand(el) {
   f.onsubmit = async (e) => {
     e.preventDefault(); $('#brandErr').textContent = '';
     const data = Object.fromEntries(new FormData(f));
-    for (const k of ['qa_enabled', 'quiz_enabled', 'quiz_need_finish']) data[k] = f.elements[k].checked ? '1' : '0';
+    for (const k of ['qa_enabled', 'quiz_enabled', 'quiz_need_finish', 'poll_enabled']) data[k] = f.elements[k].checked ? '1' : '0';
     try { await post('/api/admin/brand', { ...data, ...extra }); window.brandDirty = false; toast('সেভ হয়েছে'); setTimeout(() => location.reload(), 600); }
     catch (er) { $('#brandErr').textContent = er.message; }
   };

@@ -595,6 +595,8 @@ app.get('/api/admin/videos', requireAdmin, (req, res) => {
       (SELECT COUNT(*) FROM access a WHERE a.video_id=v.id) access_count,
       (SELECT COUNT(*) FROM quiz_items i WHERE i.video_id=v.id) quiz_count,
       (SELECT COUNT(*) FROM quiz_attempts qa WHERE qa.video_id=v.id) quiz_attempts,
+      (SELECT COUNT(*) FROM polls pl WHERE pl.video_id=v.id) poll_count,
+      (SELECT COUNT(*) FROM poll_votes pv JOIN polls pl ON pl.id=pv.poll_id WHERE pl.video_id=v.id) poll_votes,
       (SELECT COUNT(*) FROM questions qq WHERE qq.video_id=v.id AND qq.answer IS NULL AND qq.hidden=0) open_questions
       FROM videos v JOIN classes c ON c.id=v.class_id LEFT JOIN progress p ON p.video_id=v.id
       GROUP BY v.id ORDER BY c.sort, v.id`).all();
@@ -920,7 +922,7 @@ const BRAND_DEFAULTS = {
   footer: '',
   noshare: '🚫 এই ভিডিও কারো সাথে শেয়ার করা যাবে না',
   watch_note: '🔒 এই ভিডিওটি সুরক্ষিত। ভিডিওর উপর আপনার নাম ও ফোন নম্বর দেখানো হচ্ছে। ভিডিও রেকর্ড বা শেয়ার করলে তা আপনার নামেই চিহ্নিত হবে। অন্য ট্যাব বা উইন্ডোতে গেলে ভিডিও থেমে যাবে।',
-  qa_enabled: '1', quiz_enabled: '1', quiz_need_finish: '1',
+  qa_enabled: '1', quiz_enabled: '1', quiz_need_finish: '1', poll_enabled: '1',
 };
 const BRAND_MAX = { site_name: 60, logo_text: 4, hero_title: 200, hero_text: 400, features: 600, login_title: 100, login_sub: 300, catalog_title: 100, footer: 200, noshare: 200, watch_note: 600 };
 const escHtml = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1147,6 +1149,121 @@ app.get('/api/admin/quiz-board/summary', requireAdmin, (req, res) => {
       FROM videos v JOIN classes c ON c.id=v.class_id WHERE v.status='ready' ORDER BY c.sort, v.id`).all()
     .filter(v => v.items).map(v => ({ ...v, top: quizBoard({ video: v.id }).slice(0, 3) }));
   res.json({ videos, companies: quizCompanies() });
+});
+
+// ---------- Polls on videos ----------
+// Admin attaches polls to a video. Each poll shows in a card under the video and, if it has a time (at_sec),
+// also pops up over the player when playback reaches that moment. Options carry a stable key so the admin can
+// reword, add or remove options without shifting other people's votes. A student can change their vote.
+db.exec(`CREATE TABLE IF NOT EXISTS polls(id INTEGER PRIMARY KEY, video_id INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+  question TEXT NOT NULL, options TEXT NOT NULL, multi INTEGER DEFAULT 0, at_sec REAL, must INTEGER DEFAULT 0,
+  show_results INTEGER DEFAULT 1, allow_comment INTEGER DEFAULT 0, active INTEGER DEFAULT 1, sort INTEGER DEFAULT 0, created_at INTEGER);
+CREATE INDEX IF NOT EXISTS polls_video ON polls(video_id);
+CREATE TABLE IF NOT EXISTS poll_votes(id INTEGER PRIMARY KEY, poll_id INTEGER NOT NULL REFERENCES polls(id) ON DELETE CASCADE,
+  student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE, choices TEXT NOT NULL, comment TEXT, at INTEGER, video_pos REAL,
+  UNIQUE(poll_id, student_id));`);
+const pollRow = (r) => ({ ...r, options: JSON.parse(r.options) });
+const pollsOf = (video, onlyActive) => q(`SELECT * FROM polls WHERE video_id=? ${onlyActive ? 'AND active=1' : ''} ORDER BY sort, id`).all(video).map(pollRow);
+function pollCounts(poll, company = '') {
+  const args = [poll.id]; let extra = '';
+  if (company === '__none') extra = " AND COALESCE(s.company,'')=''"; else if (company) { extra = ' AND s.company=?'; args.push(company); }
+  const votes = q(`SELECT pv.choices FROM poll_votes pv JOIN students s ON s.id=pv.student_id WHERE pv.poll_id=?${extra}`).all(...args);
+  const counts = Object.fromEntries(poll.options.map(o => [o.k, 0]));
+  let total = 0; // voters whose every pick was on an option the admin later removed no longer count
+  for (const v of votes) { const ks = JSON.parse(v.choices).filter(k => k in counts); if (ks.length) total++; for (const k of ks) counts[k]++; }
+  return { total, counts };
+}
+function pollForStudent(p, sid) {
+  const mine = q('SELECT choices, comment FROM poll_votes WHERE poll_id=? AND student_id=?').get(p.id, sid);
+  const out = { id: p.id, question: p.question, options: p.options, multi: !!p.multi, at_sec: p.at_sec, must: !!p.must,
+    allow_comment: !!p.allow_comment, show_results: !!p.show_results, voted: !!mine, mine: mine ? JSON.parse(mine.choices) : [], my_comment: mine ? mine.comment || '' : '' };
+  if (mine && p.show_results) Object.assign(out, pollCounts(p));
+  return out;
+}
+app.get('/api/videos/:id/polls', requireStudent, (req, res) => {
+  const id = videoForStudent(req, res); if (!id) return;
+  if (!flag('poll_enabled')) return res.json({ items: [] });
+  res.json({ items: pollsOf(id, true).map(p => pollForStudent(p, req.student.id)) });
+});
+app.post('/api/videos/:id/polls/:pid', requireStudent, (req, res) => {
+  const id = videoForStudent(req, res); if (!id) return;
+  if (!flag('poll_enabled')) return res.status(403).json({ error: 'পোল এখন বন্ধ আছে' });
+  const row = q('SELECT * FROM polls WHERE id=? AND video_id=? AND active=1').get(Number(req.params.pid), id);
+  if (!row) return res.status(404).json({ error: 'পোলটি আর নেই' });
+  const p = pollRow(row), keys = new Set(p.options.map(o => o.k));
+  const picks = [...new Set((Array.isArray(req.body.choices) ? req.body.choices : [req.body.choices]).map(String))].filter(k => keys.has(k));
+  if (!picks.length) return res.status(400).json({ error: 'অন্তত একটি অপশন বেছে নিন' });
+  if (!p.multi && picks.length > 1) return res.status(400).json({ error: 'এই পোলে একটি অপশনই বেছে নেওয়া যাবে' });
+  const comment = p.allow_comment ? String(req.body.comment || '').replace(/\r/g, '').trim().slice(0, 500) || null : null;
+  const pos = Number(req.body.pos); 
+  q(`INSERT INTO poll_votes(poll_id,student_id,choices,comment,at,video_pos) VALUES(?,?,?,?,?,?)
+     ON CONFLICT(poll_id,student_id) DO UPDATE SET choices=excluded.choices, comment=excluded.comment, at=excluded.at`)
+    .run(p.id, req.student.id, JSON.stringify(picks), comment, now(), Number.isFinite(pos) ? pos : null);
+  res.json({ ok: true, poll: pollForStudent(p, req.student.id) });
+});
+app.get('/api/admin/videos/:id/polls', requireAdmin, (req, res) => {
+  const id = Number(req.params.id);
+  res.json({ items: pollsOf(id).map(p => ({ ...p, votes: pollCounts(p).total })) });
+});
+app.put('/api/admin/videos/:id/polls', requireAdmin, (req, res) => {
+  const id = Number(req.params.id);
+  const v = q('SELECT id, duration FROM videos WHERE id=?').get(id); if (!v) return res.status(404).json({ error: 'ভিডিও পাওয়া যায়নি' });
+  const items = Array.isArray(req.body.items) ? req.body.items : [];
+  if (items.length > 20) return res.status(400).json({ error: 'একটি ভিডিওতে সর্বোচ্চ ২০টি পোল' });
+  const existing = new Map(pollsOf(id).map(p => [p.id, p])), clean = [];
+  for (const [n, it] of items.entries()) {
+    const question = String(it.question || '').trim().slice(0, 300);
+    if (!question) return res.status(400).json({ error: `${n + 1} নম্বর পোলের প্রশ্ন খালি` });
+    const old = existing.get(Number(it.id)), oldKeys = new Set(old ? old.options.map(o => o.k) : []), used = new Set();
+    const options = (Array.isArray(it.options) ? it.options : []).map(o => ({ k: String(o && o.k || ''), t: String(o && o.t || '').trim().slice(0, 150) }))
+      .filter(o => o.t).map(o => { let k = oldKeys.has(o.k) && !used.has(o.k) ? o.k : crypto.randomBytes(4).toString('hex'); used.add(k); return { k, t: o.t }; });
+    if (options.length < 2 || options.length > 8) return res.status(400).json({ error: `${n + 1} নম্বর পোলে ২ থেকে ৮টি অপশন দিন` });
+    let at = it.at_sec === '' || it.at_sec == null ? null : Number(it.at_sec);
+    if (at !== null && (!Number.isFinite(at) || at < 0)) return res.status(400).json({ error: `${n + 1} নম্বর পোলের সময় সঠিক নয় (যেমন 2:30)` });
+    if (at !== null && v.duration && at > v.duration) return res.status(400).json({ error: `${n + 1} নম্বর পোলের সময় ভিডিওর দৈর্ঘ্যের চেয়ে বেশি` });
+    clean.push({ id: old ? old.id : null, question, options, multi: it.multi ? 1 : 0, at_sec: at, must: it.must && at !== null ? 1 : 0,
+      show_results: it.show_results === false ? 0 : 1, allow_comment: it.allow_comment ? 1 : 0, active: it.active === false ? 0 : 1 });
+  }
+  db.exec('BEGIN');
+  try {
+    const keep = new Set(clean.filter(c => c.id).map(c => c.id));
+    for (const pid of existing.keys()) if (!keep.has(pid)) q('DELETE FROM polls WHERE id=?').run(pid);
+    clean.forEach((c, i) => {
+      const vals = [c.question, JSON.stringify(c.options), c.multi, c.at_sec, c.must, c.show_results, c.allow_comment, c.active, i];
+      if (c.id) q('UPDATE polls SET question=?, options=?, multi=?, at_sec=?, must=?, show_results=?, allow_comment=?, active=?, sort=? WHERE id=?').run(...vals, c.id);
+      else q('INSERT INTO polls(question,options,multi,at_sec,must,show_results,allow_comment,active,sort,video_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)').run(...vals, id, now());
+    });
+    db.exec('COMMIT');
+  } catch (e) { db.exec('ROLLBACK'); throw e; }
+  res.json({ ok: true, count: clean.length });
+});
+// Results for the admin: every poll with counts, optionally for one company, plus comments and who voted what.
+app.get('/api/admin/polls', requireAdmin, (req, res) => {
+  const company = String(req.query.company || ''), video = Number(req.query.video) || 0;
+  const rows = q(`SELECT p.*, v.title video_title, v.duration, c.name class_name FROM polls p JOIN videos v ON v.id=p.video_id JOIN classes c ON c.id=v.class_id
+      ${video ? 'WHERE p.video_id=?' : ''} ORDER BY c.sort, v.id, p.sort, p.id`).all(...(video ? [video] : [])).map(pollRow);
+  res.json({ items: rows.map(p => ({ ...p, ...pollCounts(p, company), comments: q(`SELECT pv.comment, pv.at, s.name, s.company FROM poll_votes pv JOIN students s ON s.id=pv.student_id
+      WHERE pv.poll_id=? AND pv.comment IS NOT NULL ORDER BY pv.at DESC LIMIT 200`).all(p.id).filter(byCompany(company)) })) });
+});
+app.get('/api/admin/polls/:pid/voters', requireAdmin, (req, res) => {
+  const row = q('SELECT * FROM polls WHERE id=?').get(Number(req.params.pid)); if (!row) return res.status(404).json({ error: 'পোলটি পাওয়া যায়নি' });
+  const p = pollRow(row), label = Object.fromEntries(p.options.map(o => [o.k, o.t]));
+  res.json({ items: q(`SELECT pv.choices, pv.comment, pv.at, pv.video_pos, s.id student_id, s.name, s.phone, s.company FROM poll_votes pv JOIN students s ON s.id=pv.student_id
+      WHERE pv.poll_id=? ORDER BY pv.at DESC`).all(p.id).map(r => ({ ...r, choices: JSON.parse(r.choices).map(k => label[k]).filter(Boolean) })) });
+});
+const byCompany = (c) => (r) => !c || (c === '__none' ? !r.company : r.company === c);
+app.get('/api/admin/polls.csv', requireAdmin, (req, res) => {
+  const out = [];
+  for (const row of q(`SELECT p.*, v.title video FROM polls p JOIN videos v ON v.id=p.video_id ORDER BY v.id, p.sort, p.id`).all()) {
+    const p = pollRow(row), label = Object.fromEntries(p.options.map(o => [o.k, o.t]));
+    for (const r of q(`SELECT pv.choices, pv.comment, datetime(pv.at/1000,'unixepoch','+6 hours') time, s.name, s.phone, s.company FROM poll_votes pv
+        JOIN students s ON s.id=pv.student_id WHERE pv.poll_id=? ORDER BY pv.at`).all(p.id))
+      out.push({ video: row.video, poll: p.question, answer: JSON.parse(r.choices).map(k => label[k]).filter(Boolean).join(' | '), comment: r.comment, name: r.name, phone: r.phone, company: r.company, time: r.time });
+  }
+  const cols = ['video', 'poll', 'answer', 'comment', 'name', 'phone', 'company', 'time'];
+  const esc = (x) => `"${String(x ?? '').replace(/"/g, '""')}"`;
+  res.set({ 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="poll-votes.csv"' });
+  res.send('﻿' + [cols.join(','), ...out.map(r => cols.map(c => esc(r[c])).join(','))].join('\n'));
 });
 
 // ---------- SMS / OTP settings (admin) ----------
