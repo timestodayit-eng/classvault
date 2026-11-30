@@ -91,6 +91,9 @@ window.revoke = (studentId, videoId) => confirmBox('এই স্টুডেন
   await api('/api/admin/access', { method: 'DELETE', body: JSON.stringify({ student_id: studentId, video_id: videoId }) }); route();
 }, 'হ্যাঁ, বাতিল');
 
+// who is logged in and what they may do (the server checks every request too; this only hides what they can't use)
+let ME = { super: true, perms: [] };
+const can = (...p) => ME.super || p.some(x => ME.perms.includes(x));
 let navGen = 0;
 async function api(url, opts = {}) {
   const gen = navGen, isGet = !opts.method || opts.method === 'GET';
@@ -99,6 +102,7 @@ async function api(url, opts = {}) {
   // a page load that finishes after the admin moved to another menu must not overwrite the new page
   if (isGet && gen !== navGen) throw new Error('stale');
   if (r.status === 401) { renderLogin(); throw new Error('auth'); }
+  if (r.status === 403 && isGet) throw new Error(j.error || 'এই পেজ দেখার অনুমতি আপনার নেই');
   if (!r.ok) throw new Error(j.error || 'সমস্যা হয়েছে');
   return j;
 }
@@ -115,7 +119,9 @@ function modal(html, wide) {
 function renderLogin() {
   document.body.innerHTML = `<div class="loginbox"><form class="card" id="lf" style="width:360px;padding:30px">
     <div class="logo" style="margin-bottom:18px">${BRAND.logo_html} <span class="muted" style="font-weight:600;font-size:14px">অ্যাডমিন</span></div>
-    <label>অ্যাডমিন পাসওয়ার্ড</label><input class="input" type="password" name="password" autofocus required>
+    <label>ইউজারনেম</label><input class="input" name="username" placeholder="admin" autocomplete="username" autocapitalize="none" autofocus>
+    <div class="muted" style="font-size:12px;margin:-6px 0 8px">মূল অ্যাডমিন হলে "admin" লিখুন বা খালি রাখুন। টিচার হলে আপনাকে দেওয়া ইউজারনেম লিখুন।</div>
+    <label>পাসওয়ার্ড</label><input class="input" type="password" name="password" autocomplete="current-password" required>
     <div class="err" id="err"></div><button class="btn" style="width:100%;justify-content:center">লগইন</button></form>${themeBtn('float')}</div>`;
   $('#lf').onsubmit = async (e) => {
     e.preventDefault();
@@ -129,35 +135,55 @@ function shell() {
   document.body.innerHTML = `<div class="layout">
     <aside class="side"><div class="logo">${BRAND.logo_html}</div>
       <nav class="nav">
-        <a href="#/overview" data-r="overview">📊 ওভারভিউ</a>
-        <a href="#/videos" data-r="videos">🎬 ক্লাস ও ভিডিও</a>
-        <a href="#/students" data-r="students">👥 স্টুডেন্ট</a>
-        <a href="#/leaderboard" data-r="leaderboard">🏆 লিডারবোর্ড</a>
-        <a href="#/questions" data-r="questions">❓ প্রশ্ন <span class="badge" id="qBadge" style="display:none"></span></a>
-        <a href="#/quiz" data-r="quiz">📝 কুইজ লিডারবোর্ড</a>
-        <a href="#/polls" data-r="polls">📊 পোল</a>
-        <a href="#/allow" data-r="allow">👮 লগইন তালিকা</a>
-        <a href="#/settings" data-r="settings">⚙️ সেটিংস</a>
+        ${NAV.filter(n => n.ok()).map(n => `<a href="#/${n.r}" data-r="${n.r}">${n.t}</a>`).join('')}
       </nav>
       <div class="foot" style="margin-top:auto;display:grid;gap:8px">
-        <a class="btn ghost sm" href="/api/admin/students.csv" style="justify-content:center">⬇ স্টুডেন্ট তালিকা (CSV)</a>
+        ${can('reports') ? `<a class="btn ghost sm" href="/api/admin/students.csv" style="justify-content:center">⬇ স্টুডেন্ট তালিকা (CSV)</a>
         <a class="btn ghost sm" href="/api/admin/export.csv" style="justify-content:center">⬇ ভিডিও রিপোর্ট (CSV)</a>
-        <a class="btn ghost sm" href="/api/admin/form-entries.csv" style="justify-content:center">⬇ ফর্ম এন্ট্রি (CSV)</a>
+        <a class="btn ghost sm" href="/api/admin/form-entries.csv" style="justify-content:center">⬇ ফর্ম এন্ট্রি (CSV)</a>` : ''}
+        <div class="me"><b>${esc(ME.name)}</b><span>${ME.super ? '👑 সুপার অ্যাডমিন' : '@' + esc(ME.username)}</span>${ME.super ? '' : '<a href="javascript:void 0" id="myPw">🔑 পাসওয়ার্ড বদলান</a>'}</div>
         <div style="display:flex;gap:8px">${themeBtn()}<button class="btn ghost sm" id="logout" style="justify-content:center;flex:1">লগআউট</button></div>
       </div>
     </aside><main class="main" id="main"></main></div>`;
   $('#logout').onclick = async () => { await post('/api/admin/logout', {}); location.reload(); };
+  if ($('#myPw')) $('#myPw').onclick = () => {
+    const m = modal(`<h2>🔑 পাসওয়ার্ড বদলান</h2><form id="pwf"><label>বর্তমান পাসওয়ার্ড</label><input class="input" type="password" name="current" required autocomplete="current-password">
+      <label>নতুন পাসওয়ার্ড (কমপক্ষে ৬ অক্ষর)</label><input class="input" type="password" name="password" minlength="6" required autocomplete="new-password">
+      <div class="err" id="pwerr"></div><button class="btn">সেভ করুন</button></form>`);
+    $('#pwf', m).onsubmit = async (e) => { e.preventDefault(); try { await post('/api/admin/me/password', Object.fromEntries(new FormData(e.target))); m.remove(); toast('পাসওয়ার্ড বদলানো হয়েছে'); } catch (er) { $('#pwerr', m).textContent = er.message; } };
+  };
 }
+// menu items and who sees them (same order as the sidebar)
+const NAV = [
+  { r: 'overview', t: '📊 ওভারভিউ', ok: () => can('reports') },
+  { r: 'videos', t: '🎬 ক্লাস ও ভিডিও', ok: () => can('videos', 'delete', 'reports', 'polls', 'quiz', 'share') },
+  { r: 'students', t: '👥 স্টুডেন্ট', ok: () => can('reports') },
+  { r: 'leaderboard', t: '🏆 লিডারবোর্ড', ok: () => can('reports') },
+  { r: 'questions', t: '❓ প্রশ্ন <span class="badge" id="qBadge" style="display:none"></span>', ok: () => can('questions') },
+  { r: 'quiz', t: '📝 কুইজ লিডারবোর্ড', ok: () => can('quiz', 'reports') },
+  { r: 'polls', t: '📊 পোল', ok: () => can('polls') },
+  { r: 'allow', t: '👮 লগইন তালিকা', ok: () => can('allowlist') },
+  { r: 'team', t: '👨‍🏫 টিম ও অনুমতি', ok: () => ME.super },
+  { r: 'settings', t: '⚙️ সেটিংস', ok: () => can('settings') },
+];
+const PAGE_OK = { student: () => can('reports'), video: () => can('reports', 'share') };
 let refreshTimer = null;
 async function route() {
   clearInterval(refreshTimer);
   navGen++;
   document.querySelectorAll('.modal-bg').forEach(m => m.remove());
-  const [, r, id] = (location.hash || '#/overview').split('/');
+  let [, r, id] = (location.hash || '#/overview').split('/');
+  const okNav = NAV.filter(n => n.ok());
+  const allowed = (x) => (NAV.find(n => n.r === x) || { ok: PAGE_OK[x] || (() => false) }).ok();
+  if (!allowed(r)) {
+    if (!okNav.length) { $('#main').innerHTML = '<div class="card" style="padding:30px">আপনার অ্যাকাউন্টে এখনো কোনো অনুমতি দেওয়া হয়নি। সুপার অ্যাডমিনের সাথে যোগাযোগ করুন।</div>'; return; }
+    r = okNav[0].r; id = undefined; history.replaceState(null, '', '#/' + r);
+  }
   document.querySelectorAll('.nav a').forEach(a => a.classList.toggle('on', a.dataset.r === r || (r === 'student' && a.dataset.r === 'students') || (r === 'video' && a.dataset.r === 'videos')));
   const main = $('#main');
-  updateQBadge();
+  if (can('questions')) updateQBadge();
   try {
+    if (r === 'team') await viewTeam(main); else
     if (r === 'videos') await viewVideos(main);
     else if (r === 'students') await viewStudents(main, id);
     else if (r === 'settings') await viewSettings(main);
@@ -211,26 +237,26 @@ async function viewOverview(main) {
 async function viewVideos(main) {
   const [classes, videos] = await Promise.all([api('/api/admin/classes'), api('/api/admin/videos')]);
   main.innerHTML = `<div class="head"><h1>ক্লাস ও ভিডিও</h1><div style="display:flex;gap:8px">
-    <button class="btn ghost" id="addClass">＋ নতুন ক্লাস</button><button class="btn ghost" id="ytAdd" style="color:#c00">▶ YouTube ভিডিও যোগ</button><button class="btn" id="upload">⬆ ভিডিও আপলোড</button></div></div>
+    ${can('videos') ? '<button class="btn ghost" id="addClass">＋ নতুন ক্লাস</button><button class="btn ghost" id="ytAdd" style="color:#c00">▶ YouTube ভিডিও যোগ</button><button class="btn" id="upload">⬆ ভিডিও আপলোড</button>' : ''}</div></div>
     ${classes.map(c => {
       const vs = videos.filter(v => v.class_id === c.id);
       return `<div class="card panel cls-block"><div class="cls-head"><h3>${esc(c.name)} <span class="pill">${bn(vs.length)}টি ভিডিও</span></h3>
-        <div style="display:flex;gap:6px"><button class="btn ghost sm" onclick="renameClass(${c.id}, '${esc(c.name).replace(/'/g, "\\'")}')">নাম বদলান</button>
-        <button class="btn danger sm" onclick="delClass(${c.id})">মুছুন</button></div></div>
+        <div style="display:flex;gap:6px">${can('videos') ? `<button class="btn ghost sm" onclick="renameClass(${c.id}, '${esc(c.name).replace(/'/g, "\\'")}')">নাম বদলান</button>` : ''}
+        ${can('delete') ? `<button class="btn danger sm" onclick="delClass(${c.id})">মুছুন</button>` : ''}</div></div>
         ${vs.map(v => `<div class="vrow"><div class="vthumb" style="background-image:url(/api/thumb/${v.id})"></div>
           <div><b>${esc(v.title)}</b> ${v.source === 'youtube' ? '<span class="pill" style="background:#fee2e2;color:#b91c1c">▶ YouTube</span>' : ''}
             <div class="vmeta">${v.status === 'ready' ? `<span>⏱ ${v.duration ? fmt(v.duration) : 'প্রথম বার চালালে জানা যাবে'}</span><span>👥 ${bn(v.viewers)} জন দেখেছে</span><span>👁 মোট ${bn(v.views)} বার</span><span>🔑 ${bn(v.access_count)} জনের অনুমতি</span>${v.share_enabled ? '' : '<span class="pill bad">লিংক বন্ধ</span>'}<span>✓ ${bn(v.completed)} জন শেষ করেছে</span><span>গড় ${pct(v.avg_percent)}</span>${v.quiz_count ? `<span>📝 ${bn(v.quiz_count)}টি কুইজ প্রশ্ন · ${bn(v.quiz_attempts)} জন দিয়েছে</span>` : ''}${v.poll_count ? `<a href="#/polls" onclick="pollFilter.video='${v.id}'">📊 ${bn(v.poll_count)}টি পোল · ${bn(v.poll_votes)}টি মতামত</a>` : ''}${v.open_questions ? `<a class="pill warn" href="#/questions/open">❓ ${bn(v.open_questions)}টি প্রশ্নের উত্তর বাকি</a>` : ''}`
               : v.status === 'processing' ? `<span class="pill warn">⏳ প্রসেস হচ্ছে ${v.job != null ? bn(v.job) + '%' : ''}</span>` : `<span class="pill bad">সমস্যা: ${esc(v.error)}</span>`}</div></div>
-          <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">${v.status === 'ready' ? `${v.share_enabled ? `<button class="btn sm" onclick="copyLink('${v.share_token}')">🔗 লিংক কপি</button>` : ''}<button class="btn ghost sm" onclick="quizEditor(${v.id})">📝 কুইজ${v.quiz_count ? ' (' + bn(v.quiz_count) + ')' : ''}</button><button class="btn ghost sm" onclick="pollEditor(${v.id})">📊 পোল${v.poll_count ? ' (' + bn(v.poll_count) + ')' : ''}</button><a class="btn ghost sm" href="#/video/${v.id}">শেয়ার ও রিপোর্ট</a>` : ''}<button class="btn danger sm" onclick="delVideo(${v.id})">মুছুন</button></div></div>`).join('')
+          <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">${v.status === 'ready' ? `${v.share_enabled && can('share') ? `<button class="btn sm" onclick="copyLink('${v.share_token}')">🔗 লিংক কপি</button>` : ''}${can('quiz') ? `<button class="btn ghost sm" onclick="quizEditor(${v.id})">📝 কুইজ${v.quiz_count ? ' (' + bn(v.quiz_count) + ')' : ''}</button>` : ''}${can('polls') ? `<button class="btn ghost sm" onclick="pollEditor(${v.id})">📊 পোল${v.poll_count ? ' (' + bn(v.poll_count) + ')' : ''}</button>` : ''}${can('reports', 'share') ? `<a class="btn ghost sm" href="#/video/${v.id}">${can('reports') && can('share') ? 'শেয়ার ও রিপোর্ট' : can('reports') ? 'রিপোর্ট' : 'শেয়ার'}</a>` : ''}` : ''}${can('delete') ? `<button class="btn danger sm" onclick="delVideo(${v.id})">মুছুন</button>` : ''}</div></div>`).join('')
           || '<div class="muted" style="padding:16px 18px">এই ক্লাসে এখনো কোনো ভিডিও নেই</div>'}</div>`;
     }).join('') || '<div class="card" style="padding:30px;text-align:center" class="muted">প্রথমে একটি ক্লাস তৈরি করুন (যেমন: ক্লাস ১)</div>'}`;
-  $('#addClass').onclick = () => {
+  if (can('videos')) $('#addClass').onclick = () => {
     const m = modal(`<h2>নতুন ক্লাস</h2><form id="cf"><label>ক্লাসের নাম</label><input class="input" name="name" placeholder="যেমন: ক্লাস ৩" required autofocus>
       <div class="err" id="cerr"></div><button class="btn">তৈরি করুন</button></form>`);
     $('#cf', m).onsubmit = async (e) => { e.preventDefault(); try { await post('/api/admin/classes', Object.fromEntries(new FormData(e.target))); m.remove(); route(); } catch (er) { $('#cerr', m).textContent = er.message; } };
   };
-  $('#upload').onclick = () => uploadModal(classes);
-  $('#ytAdd').onclick = () => {
+  if (can('videos')) $('#upload').onclick = () => uploadModal(classes);
+  if (can('videos')) $('#ytAdd').onclick = () => {
     if (!classes.length) return toast('প্রথমে একটি ক্লাস তৈরি করুন');
     const m = modal(`<h2>▶ YouTube ভিডিও ক্লাস হিসেবে যোগ করুন</h2><form id="yf">
       <label>ক্লাস</label><select class="input" name="class_id" required>${classes.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select>
@@ -456,7 +482,7 @@ async function viewQuestions(main, tab = 'open') {
         <button class="btn sm" onclick="qAnswer(${x.id})">${x.answer ? 'উত্তর আপডেট করুন' : 'উত্তর দিন'}</button>
         <button class="btn ghost sm" onclick="qHide(${x.id}, ${x.hidden ? 0 : 1})">${x.hidden ? '👁 দেখান' : '🙈 লুকান'}</button>
         <button class="btn danger sm" onclick="qDel(${x.id})">মুছুন</button>
-        ${x.answered_at ? `<span class="muted" style="font-size:12.5px">উত্তর দেওয়া হয়েছে ${ago(x.answered_at)}</span>` : ''}</div></div>`).join('')
+        ${x.answered_at ? `<span class="muted" style="font-size:12.5px">উত্তর দেওয়া হয়েছে ${ago(x.answered_at)}${x.answered_by ? ` · ${esc(x.answered_by)}` : ''}</span>` : ''}</div></div>`).join('')
       || `<div class="muted" style="padding:30px;text-align:center">${tab === 'open' ? '🎉 সব প্রশ্নের উত্তর দেওয়া হয়ে গেছে' : 'কিছু নেই'}</div>`}</div>`;
   refreshTimer = setInterval(() => { if (location.hash.startsWith('#/questions') && !document.activeElement.closest('textarea') && ![...document.querySelectorAll('.qrow textarea')].some(t => t.value !== t.defaultValue)) viewQuestions(main, tab).catch(() => {}); }, 30000);
 }
@@ -627,7 +653,7 @@ async function viewQuizBoard(main, tab = 'overall') {
         ${d.rows.map(r => `<tr><td style="font-size:18px;font-weight:700">${medal(r.rank)}</td><td><a href="#/student/${r.id}"><b>${esc(r.name)}</b></a></td><td>${co(r.company)}</td>
           <td><b style="color:var(--brand)">${bn(r.correct)}</b> / ${bn(r.total)}</td><td style="min-width:90px">${bar(r.pct, r.pct >= 80)}<span class="muted" style="font-size:12px">${bn(Math.round(r.pct))}%</span></td>
           <td>${bn(r.quizzes)}</td><td>${secs(r.time_ms)}</td><td class="muted">${ago(r.last_at)}</td>
-          ${vid ? `<td><button class="btn ghost sm" onclick="qzReset(${vid}, ${r.id})" title="এই স্টুডেন্ট আবার কুইজ দিতে পারবে">↺ আবার দিতে দিন</button></td>` : ''}</tr>`).join('') || `<tr><td colspan=9 class="muted">এখনো কেউ কুইজ দেয়নি${sum.videos.length ? '' : '। প্রথমে 🎬 ক্লাস ও ভিডিও পেজে কোনো ভিডিওর "📝 কুইজ" বাটন থেকে প্রশ্ন যোগ করুন।'}</td></tr>`}
+          ${vid ? `<td>${can('quiz') ? `<button class="btn ghost sm" onclick="qzReset(${vid}, ${r.id})" title="এই স্টুডেন্ট আবার কুইজ দিতে পারবে">↺ আবার দিতে দিন</button>` : ''}</td>` : ''}</tr>`).join('') || `<tr><td colspan=9 class="muted">এখনো কেউ কুইজ দেয়নি${sum.videos.length ? '' : '। প্রথমে 🎬 ক্লাস ও ভিডিও পেজে কোনো ভিডিওর "📝 কুইজ" বাটন থেকে প্রশ্ন যোগ করুন।'}</td></tr>`}
       </table></div></div>
       <div class="card panel"><h3>🏢 কোম্পানি র‍্যাংকিং</h3><table>
         <tr><th>#</th><th>কোম্পানি</th><th>সঠিকের হার</th><th>অংশ নিয়েছে</th></tr>
@@ -739,12 +765,12 @@ async function viewStudent(main, id) {
   const totPauses = sessions.reduce((a, x) => a + x.pauses, 0), totSeeks = sessions.reduce((a, x) => a + x.seeks, 0);
   const totTabs = sessions.reduce((a, x) => a + x.tab_switches, 0), totBlocked = sessions.reduce((a, x) => a + x.blocked_actions, 0);
   main.innerHTML = `<div class="head"><a href="#/students" class="btn ghost sm">← সব স্টুডেন্ট</a>
-    <div style="display:flex;gap:8px"><button class="btn ${s.blocked ? '' : 'danger'} sm" id="blk">${s.blocked ? 'আনব্লক করুন' : 'অ্যাক্সেস বন্ধ করুন'}</button></div></div>
+    <div style="display:flex;gap:8px">${can('students') ? `<button class="btn ${s.blocked ? '' : 'danger'} sm" id="blk">${s.blocked ? 'আনব্লক করুন' : 'অ্যাক্সেস বন্ধ করুন'}</button>` : ''}</div></div>
   <div class="card prof"><div class="avatar">${esc(s.name.trim()[0] || '?')}</div><div style="flex:1">
     <h2 style="margin:0">${esc(s.name)} ${s.blocked ? '<span class="pill bad">ব্লকড</span>' : ''}</h2>
     <div class="muted">📞 ${esc(s.phone)} · ✉️ ${esc(s.email)}</div>
     <div style="margin:6px 0;display:flex;gap:8px;align-items:center;flex-wrap:wrap">${co(s.company)}
-      <select class="input" id="setCo" style="width:auto;padding:5px 10px;font-size:13px"><option value="">কোম্পানি বদলান…</option>${COMPANIES.filter(c => c !== s.company).map(c => `<option>${esc(c)}</option>`).join('')}</select></div>
+      ${can('students') ? `<select class="input" id="setCo" style="width:auto;padding:5px 10px;font-size:13px"><option value="">কোম্পানি বদলান…</option>${COMPANIES.filter(c => c !== s.company).map(c => `<option>${esc(c)}</option>`).join('')}</select>` : ''}</div>
     <div class="muted" style="font-size:13px">যোগ দিয়েছে ${dt(s.created_at)} · ${bn(s.login_count)} বার লগইন · শেষ দেখা ${ago(s.last_seen)}</div></div></div>
   <div class="stats" style="margin-top:16px">
     <div class="card stat"><div class="k">মোট দেখার সময়</div><div class="v">${dur(totalWatch)}</div></div>
@@ -765,12 +791,12 @@ async function viewStudent(main, id) {
       || '<tr><td colspan=9 class="muted">এখনো কোনো ভিডিও দেখেনি</td></tr>'}
   </table></div></div>
   <div class="card panel" style="margin-bottom:18px"><h3>🔑 যে ভিডিওগুলো দেখার অনুমতি আছে <span class="pill">${bn(access.length)}টি</span></h3>
-    <div style="padding:12px 18px;border-bottom:1px solid var(--line)"><form id="ga" style="display:flex;gap:8px;max-width:560px">
+    ${can('share') ? `<div style="padding:12px 18px;border-bottom:1px solid var(--line)"><form id="ga" style="display:flex;gap:8px;max-width:560px">
       <select class="input" name="video_id" required><option value="">ভিডিও বেছে নিন…</option>${allVideos.filter(x => !access.some(a => a.video_id === x.id)).map(x => `<option value="${x.id}">${esc(x.class_name)} · ${esc(x.title)}</option>`).join('')}</select>
-      <button class="btn">অনুমতি দিন</button></form></div>
+      <button class="btn">অনুমতি দিন</button></form></div>` : ''}
     <div class="scroll"><table><tr><th>ভিডিও</th><th>কীভাবে পেয়েছে</th><th>কবে</th><th></th></tr>
     ${access.map(a => `<tr><td><b>${esc(a.title)}</b><div class="muted" style="font-size:12px">${esc(a.class_name)}</div></td><td><span class="pill ${a.source === 'link' ? 'brand' : ''}">${({ link: 'লিংক দিয়ে', admin: 'আপনি দিয়েছেন', legacy: 'আগে থেকে' })[a.source] || a.source}</span></td>
-      <td class="muted">${dt(a.granted_at)}</td><td><button class="btn danger sm" onclick="revoke(${s.id}, ${a.video_id})">অনুমতি বাতিল</button></td></tr>`).join('') || '<tr><td colspan=4 class="muted">কোনো ভিডিওর অনুমতি নেই</td></tr>'}
+      <td class="muted">${dt(a.granted_at)}</td><td>${can('share') ? `<button class="btn danger sm" onclick="revoke(${s.id}, ${a.video_id})">অনুমতি বাতিল</button>` : ''}</td></tr>`).join('') || '<tr><td colspan=4 class="muted">কোনো ভিডিওর অনুমতি নেই</td></tr>'}
     </table></div></div>
   <div class="card panel" style="margin-bottom:18px"><h3>📝 ফর্মে যা লিখেছে <span class="pill">${bn(entries.length)} বার</span></h3><div class="scroll"><table>
     <tr><th>কখন</th><th>নাম</th><th>কোম্পানি</th><th>ফোন</th><th>ইমেইল</th><th>কোথা থেকে</th><th></th></tr>
@@ -786,9 +812,9 @@ async function viewStudent(main, id) {
       <td>${esc(x.device)}<div class="muted" style="font-size:12px">${esc(x.browser)} · ${esc(x.os)}</div></td><td>${x.blocked_actions ? `<span class="pill bad">${bn(x.blocked_actions)}</span>` : '—'}</td></tr>`).join('')
       || '<tr><td colspan=9 class="muted">কোনো সেশন নেই</td></tr>'}
   </table></div></div>`;
-  $('#ga').onsubmit = async (e) => { e.preventDefault(); await post('/api/admin/access', { student_id: s.id, video_id: Number(new FormData(e.target).get('video_id')) }); toast('অনুমতি দেওয়া হয়েছে'); route(); };
-  $('#setCo').onchange = async (e) => { if (!e.target.value) return; await post('/api/admin/students/' + s.id, { company: e.target.value }, 'PATCH'); toast('কোম্পানি বদলানো হয়েছে'); route(); };
-  $('#blk').onclick = async () => { await post('/api/admin/students/' + s.id, { blocked: !s.blocked }, 'PATCH'); route(); };
+  if ($('#ga')) $('#ga').onsubmit = async (e) => { e.preventDefault(); await post('/api/admin/access', { student_id: s.id, video_id: Number(new FormData(e.target).get('video_id')) }); toast('অনুমতি দেওয়া হয়েছে'); route(); };
+  if ($('#setCo')) $('#setCo').onchange = async (e) => { if (!e.target.value) return; await post('/api/admin/students/' + s.id, { company: e.target.value }, 'PATCH'); toast('কোম্পানি বদলানো হয়েছে'); route(); };
+  if ($('#blk')) $('#blk').onclick = async () => { await post('/api/admin/students/' + s.id, { blocked: !s.blocked }, 'PATCH'); route(); };
 }
 
 const EV = {
@@ -833,6 +859,11 @@ window.openSession = async (id) => {
 
 // ---------------- video report ----------------
 async function viewVideoReport(main, id) {
+  if (!can('reports')) {
+    const v = (await api('/api/admin/videos')).find(x => x.id === Number(id)); if (!v) throw new Error('ভিডিও পাওয়া যায়নি');
+    main.innerHTML = `<div class="head"><a href="#/videos" class="btn ghost sm">← ক্লাস ও ভিডিও</a></div><div class="head"><h1>${esc(v.title)}</h1></div><div id="sharePanel"></div>`;
+    await companiesReady; return renderSharePanel($('#sharePanel'), v);
+  }
   const { video: v, rows, heat, pauseHeat, rewatchHeat } = await api(`/api/admin/videos/${id}/report`); await companiesReady;
   const mx = Math.max(1, ...heat), pmx = Math.max(1, ...pauseHeat), rmx = Math.max(0.01, ...rewatchHeat);
   const avg = rows.length ? rows.reduce((a, r) => a + r.percent, 0) / rows.length : 0;
@@ -863,12 +894,62 @@ async function viewVideoReport(main, id) {
       || '<tr><td colspan=11 class="muted">এখনো কেউ দেখেনি</td></tr>'}
   </table></div></div>`;
   $('#rcf').onchange = (e) => { const f = e.target.value; main.querySelectorAll('tr[data-co]').forEach(tr => { tr.style.display = !f || (f === '__none' ? !tr.dataset.co : tr.dataset.co === f) ? '' : 'none'; }); };
-  await renderSharePanel($('#sharePanel'), v);
+  if (can('share')) await renderSharePanel($('#sharePanel'), v);
 }
+
+// ---------------- team & permissions (super admin only) ----------------
+async function viewTeam(main) {
+  const d = await api('/api/admin/team');
+  const PL = d.perms, roleName = (r) => (d.roles[r] || d.roles.custom).label;
+  main.innerHTML = `<div class="head"><h1>👨‍🏫 টিম ও অনুমতি</h1><button class="btn" id="addStaff">＋ নতুন টিচার / অ্যাডমিন</button></div>
+    <div class="muted" style="margin:-8px 0 16px;font-size:13.5px">এখান থেকে টিচার বা অন্য অ্যাডমিনদের জন্য আলাদা ইউজারনেম-পাসওয়ার্ড বানান এবং কে কী করতে পারবে ঠিক করে দিন। তারা একই অ্যাডমিন পেজে (${esc(location.origin)}/admin) নিজের ইউজারনেম দিয়ে লগইন করবে এবং শুধু অনুমতি দেওয়া মেনুগুলো দেখবে। মূল অ্যাডমিন (আপনি) সবসময় সব কিছু করতে পারবেন।</div>
+    <div class="card panel"><div class="scroll"><table>
+      <tr><th>নাম</th><th>ইউজারনেম</th><th>রোল</th><th>অনুমতি</th><th>শেষ লগইন</th><th>অবস্থা</th><th></th></tr>
+      <tr><td><b>সুপার অ্যাডমিন</b></td><td>admin</td><td><span class="pill brand">👑 সুপার অ্যাডমিন</span></td><td class="muted" style="font-size:13px">সব কিছু + টিম ম্যানেজ</td><td class="muted">—</td><td><span class="pill ok">চালু</span></td><td></td></tr>
+      ${d.users.map(u => `<tr><td><b>${esc(u.name)}</b>${u.phone ? `<div class="muted" style="font-size:12px">📞 ${esc(u.phone)}</div>` : ''}</td><td>${esc(u.username)}</td>
+        <td><span class="pill">${esc(roleName(u.role))}</span></td>
+        <td style="max-width:360px">${u.perms.map(p => `<span class="pill" style="font-size:11.5px;margin:2px 2px 2px 0">${esc(PERM_SHORT[p] || p)}</span>`).join('') || '<span class="muted">কিছু না</span>'}</td>
+        <td class="muted">${ago(u.last_login)}</td><td>${u.active ? '<span class="pill ok">চালু</span>' : '<span class="pill bad">বন্ধ</span>'}</td>
+        <td style="white-space:nowrap"><button class="btn ghost sm" onclick="staffForm(${u.id})">এডিট</button> <button class="btn ghost sm" onclick="staffToggle(${u.id}, ${u.active ? 0 : 1})">${u.active ? '⛔ বন্ধ' : '✅ চালু'}</button> <button class="btn danger sm" onclick="staffDel(${u.id})">মুছুন</button></td></tr>`).join('')
+        || '<tr><td colspan=7 class="muted" style="padding:22px">এখনো কোনো টিচার যোগ করা হয়নি। উপরের "＋ নতুন টিচার / অ্যাডমিন" চাপুন।</td></tr>'}
+    </table></div></div>`;
+  window._team = d;
+  $('#addStaff').onclick = () => staffForm(0);
+}
+const PERM_SHORT = { reports: '📊 রিপোর্ট ও ভিউ', videos: '🎬 ভিডিও যোগ/এডিট', delete: '🗑 মুছে ফেলা', share: '🔗 শেয়ার ও অনুমতি', questions: '❓ প্রশ্নের উত্তর',
+  polls: '📊 পোল', quiz: '📝 কুইজ', students: '👥 স্টুডেন্ট ব্লক/এডিট', allowlist: '👮 লগইন তালিকা', settings: '⚙️ সেটিংস' };
+window.staffForm = (id) => {
+  const d = window._team, u = d.users.find(x => x.id === id) || { role: 'teacher', perms: d.roles.teacher.perms, active: true };
+  const m = modal(`<h2>${id ? 'এডিট: ' + esc(u.name) : '＋ নতুন টিচার / অ্যাডমিন'}</h2><form id="sf" autocomplete="off">
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:0 12px">
+      <div><label>নাম</label><input class="input" name="name" value="${esc(u.name || '')}" required></div>
+      <div><label>ফোন (ঐচ্ছিক)</label><input class="input" name="phone" value="${esc(u.phone || '')}"></div>
+      <div><label>ইউজারনেম (লগইনের জন্য)</label><input class="input" name="username" value="${esc(u.username || '')}" placeholder="যেমন: rahim" required pattern="[a-zA-Z0-9._\\-]{3,32}" autocapitalize="none"></div>
+      <div><label>${id ? 'নতুন পাসওয়ার্ড (বদলাতে না চাইলে খালি রাখুন)' : 'পাসওয়ার্ড (কমপক্ষে ৬ অক্ষর)'}</label><input class="input" name="password" type="text" minlength="6" ${id ? '' : 'required'} autocomplete="new-password"></div>
+    </div>
+    <label>রোল</label><select class="input" name="role" id="sfRole">${Object.entries(d.roles).map(([k, r]) => `<option value="${k}" ${u.role === k ? 'selected' : ''}>${esc(r.label)}</option>`).join('')}</select>
+    <label style="margin-top:6px">কী কী করতে পারবে</label>
+    <div id="sfPerms" style="display:grid;gap:6px;margin-bottom:12px">${Object.entries(d.perms).map(([k, t]) => `<label class="ptog" style="font-size:14px;align-items:flex-start"><input type="checkbox" value="${k}" ${u.perms.includes(k) ? 'checked' : ''}> <span><b>${esc(PERM_SHORT[k] || k)}</b> <span class="muted" style="font-size:12.5px">${esc(t)}</span></span></label>`).join('')}</div>
+    <div class="muted" style="font-size:12.5px;margin-bottom:10px">টিম ম্যানেজ করা (এই পেজ) শুধু সুপার অ্যাডমিন পারবে। অনুমতি বদলালে টিচার পরের বার পেজ খুললেই নতুন মেনু দেখবে।</div>
+    <div class="err" id="sferr"></div><button class="btn">${id ? 'সেভ করুন' : 'তৈরি করুন'}</button></form>`, true);
+  const boxes = () => [...m.querySelectorAll('#sfPerms input')];
+  $('#sfRole', m).onchange = (e) => { const r = d.roles[e.target.value]; if (e.target.value !== 'custom') boxes().forEach(b => { b.checked = r.perms.includes(b.value); }); };
+  boxes().forEach(b => { b.onchange = () => { $('#sfRole', m).value = 'custom'; }; });
+  $('#sf', m).onsubmit = async (e) => {
+    e.preventDefault();
+    const body = Object.fromEntries(new FormData(e.target)); body.perms = boxes().filter(b => b.checked).map(b => b.value);
+    if (id && !body.password) delete body.password;
+    try { await post('/api/admin/team' + (id ? '/' + id : ''), body, id ? 'PATCH' : 'POST'); m.remove(); toast(id ? 'সেভ হয়েছে' : `তৈরি হয়েছে। ইউজারনেম "${body.username}" ও পাসওয়ার্ড টিচারকে জানিয়ে দিন।`); route(); }
+    catch (er) { $('#sferr', m).textContent = er.message; }
+  };
+};
+window.staffToggle = async (id, on) => { await post('/api/admin/team/' + id, { active: !!on }, 'PATCH'); toast(on ? 'চালু হয়েছে' : 'বন্ধ হয়েছে, সে আর লগইন করতে পারবে না'); route(); };
+window.staffDel = (id) => confirmBox('এই টিচার/অ্যাডমিনের অ্যাকাউন্ট মুছে যাবে এবং সে আর লগইন করতে পারবে না। (তার দেওয়া উত্তর, ভিডিও থেকে যাবে)', async () => { await api('/api/admin/team/' + id, { method: 'DELETE' }); route(); });
 
 // ---------------- boot ----------------
 (async () => {
-  const r = await fetch('/api/admin/check');
+  const r = await fetch('/api/admin/me');
   if (!r.ok) return renderLogin();
+  ME = await r.json();
   shell(); route();
 })();
