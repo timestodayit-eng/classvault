@@ -159,10 +159,76 @@ function requireStudent(req, res, next) {
   if (!s) return res.status(401).json({ error: 'লগইন করুন' });
   req.student = s; next();
 }
-function requireAdmin(req, res, next) {
+// ---------- Admin team: super admin + teachers/admins with per-feature permissions ----------
+// The super admin logs in as "admin" with ADMIN_PASSWORD and can do everything, including managing the team.
+// Every other admin user gets a set of permissions; each /api/admin route below needs one of the permissions in
+// ADMIN_RULES, and a route with no rule is super-admin only, so a new route is never opened to teachers by accident.
+db.exec(`CREATE TABLE IF NOT EXISTS admin_users(id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE, name TEXT NOT NULL,
+  phone TEXT, role TEXT, perms TEXT DEFAULT '[]', pass_hash TEXT NOT NULL, active INTEGER DEFAULT 1, pw_ver INTEGER DEFAULT 1,
+  created_at INTEGER, last_login INTEGER)`);
+const PERMS = {
+  reports: 'ওভারভিউ, স্টুডেন্ট, ভিউ রিপোর্ট ও লিডারবোর্ড দেখা (কে কত দেখেছে, CSV)',
+  videos: 'ক্লাস ও ভিডিও যোগ/এডিট (আপলোড, YouTube)',
+  delete: 'ক্লাস ও ভিডিও মুছে ফেলা',
+  share: 'শেয়ার লিংক ও কাকে ভিডিও দেখার অনুমতি দেবে',
+  questions: 'স্টুডেন্টদের প্রশ্নের উত্তর দেওয়া',
+  polls: 'পোল তৈরি ও পোলের ফলাফল দেখা',
+  quiz: 'কুইজ তৈরি, কুইজ লিডারবোর্ড, আবার কুইজ দিতে দেওয়া',
+  students: 'স্টুডেন্ট ব্লক/কোম্পানি বদল/মুছে ফেলা',
+  allowlist: 'লগইন তালিকা (কোন নম্বর লগইন করতে পারবে)',
+  settings: 'সেটিংস (SMS, সাইট কাস্টমাইজ)',
+};
+const ROLES = {
+  teacher: { label: 'টিচার', perms: ['reports', 'videos', 'share', 'questions', 'polls', 'quiz'] },
+  admin: { label: 'অ্যাডমিন (টিম ছাড়া সব)', perms: Object.keys(PERMS) },
+  viewer: { label: 'শুধু রিপোর্ট দেখবে', perms: ['reports'] },
+  custom: { label: 'নিজে বেছে নিন', perms: [] },
+};
+const VID_LIST = ['videos', 'delete', 'reports', 'polls', 'quiz', 'share', 'questions'];
+// [method ('*' = any), path regex, permissions (any one is enough)]
+const ADMIN_RULES = [
+  ['GET', /^\/api\/admin\/(check|me)$/, null],
+  ['POST', /^\/api\/admin\/me\/password$/, null],
+  ['GET', /^\/api\/admin\/overview$/, ['reports']],
+  ['GET', /^\/api\/admin\/(classes|videos)$/, VID_LIST],
+  ['DELETE', /^\/api\/admin\/(classes|videos)\/\d+$/, ['delete']],
+  ['*', /^\/api\/admin\/(classes|videos)(\/youtube|\/\d+(\/youtube)?)?$/, ['videos']],
+  ['GET', /^\/api\/admin\/students$/, ['reports', 'share']],
+  ['GET', /^\/api\/admin\/(students\/\d+|sessions\/\d+|videos\/\d+\/report|leaderboard(\/summary)?|students\.csv|export\.csv|form-entries\.csv)$/, ['reports']],
+  ['*', /^\/api\/admin\/students\/\d+$/, ['students']],
+  ['*', /^\/api\/admin\/(videos\/\d+\/(share|access)|access)$/, ['share']],
+  ['*', /^\/api\/admin\/allowlist(\/.*)?$/, ['allowlist']],
+  ['*', /^\/api\/admin\/(brand|sms(\/test)?)$/, ['settings']],
+  ['*', /^\/api\/admin\/questions(\/\d+|\/count)?$/, ['questions']],
+  ['GET', /^\/api\/admin\/quiz-board(\/summary)?$/, ['quiz', 'reports']],
+  ['*', /^\/api\/admin\/videos\/\d+\/quiz(\/attempts\/\d+)?$/, ['quiz']],
+  ['*', /^\/api\/admin\/(videos\/\d+\/polls|polls(\/\d+\/voters|\.csv)?)$/, ['polls']],
+];
+function staffCan(staff, method, p) {
+  if (staff.super) return true;
+  for (const [m, re, perms] of ADMIN_RULES) {
+    if ((m === '*' || m === method || (m === 'GET' && method === 'HEAD')) && re.test(p)) return !perms || perms.some(x => staff.perms.includes(x));
+  }
+  return false; // no rule → super admin only (team management, anything new)
+}
+const hashPass = (pw) => { const salt = crypto.randomBytes(16).toString('hex'); return salt + ':' + crypto.scryptSync(String(pw), salt, 32).toString('hex'); };
+const checkPass = (pw, h) => { const [salt, hex] = String(h || '').split(':'); if (!salt || !hex) return false;
+  const a = crypto.scryptSync(String(pw), salt, 32), b = Buffer.from(hex, 'hex'); return a.length === b.length && crypto.timingSafeEqual(a, b); };
+const cleanPerms = (list) => [...new Set((Array.isArray(list) ? list : []).filter(x => PERMS[x]))];
+// who is behind the admin cookie (null = not logged in, or the account was disabled / its password changed)
+function currentStaff(req) {
   const p = verify(req.cookies.aid);
-  if (!p || p.t !== 'a') return res.status(401).json({ error: 'অ্যাডমিন লগইন প্রয়োজন' });
-  next();
+  if (!p || p.t !== 'a') return null;
+  if (!p.u) return { id: 0, username: 'admin', name: 'সুপার অ্যাডমিন', super: true, perms: Object.keys(PERMS) };
+  const u = q('SELECT * FROM admin_users WHERE id=?').get(p.u);
+  if (!u || !u.active || u.pw_ver !== p.pv) return null;
+  return { id: u.id, username: u.username, name: u.name, role: u.role, super: false, perms: cleanPerms(JSON.parse(u.perms || '[]')) };
+}
+function requireAdmin(req, res, next) {
+  const staff = currentStaff(req);
+  if (!staff) return res.status(401).json({ error: 'অ্যাডমিন লগইন প্রয়োজন' });
+  if (!staffCan(staff, req.method, req.path)) return res.status(403).json({ error: 'এই কাজের অনুমতি আপনার নেই। সুপার অ্যাডমিনের সাথে যোগাযোগ করুন।' });
+  req.staff = staff; next();
 }
 
 // ---------- Student auth (no password) ----------
@@ -319,8 +385,7 @@ app.get('/api/thumb/:id', requireStudentOrAdmin, (req, res) => {
   res.set('Cache-Control', 'private, max-age=3600'); res.sendFile(f);
 });
 function requireStudentOrAdmin(req, res, next) {
-  const a = verify(req.cookies.aid);
-  if (a && a.t === 'a') return next();
+  if (currentStaff(req)) return next();
   // (students fall through and get req.student set)
   return requireStudent(req, res, next);
 }
@@ -528,14 +593,88 @@ app.post('/api/track/events', requireStudent, (req, res) => {
 });
 
 // ---------- Admin ----------
+// failed logins per IP: 10 wrong tries in 15 minutes locks that IP out for the rest of the window
+const loginFails = new Map();
 app.post('/api/admin/login', (req, res) => {
-  const a = Buffer.from(String(req.body.password || '')), b = Buffer.from(ADMIN_PASSWORD);
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return res.status(401).json({ error: 'ভুল পাসওয়ার্ড' });
-  res.cookie('aid', sign({ t: 'a', exp: now() + 12 * 36e5 }), cookieOpts(12 * 36e5));
+  const ip = req.ip, f = loginFails.get(ip);
+  if (f && f.until > now() && f.n >= 10) return res.status(429).json({ error: 'অনেকবার ভুল পাসওয়ার্ড দেওয়া হয়েছে। ১৫ মিনিট পরে চেষ্টা করুন।' });
+  const username = String(req.body.username || '').trim() || 'admin', pw = String(req.body.password || '');
+  let payload = null;
+  if (username.toLowerCase() === 'admin') {
+    const a = Buffer.from(pw), b = Buffer.from(ADMIN_PASSWORD);
+    if (a.length === b.length && crypto.timingSafeEqual(a, b)) payload = { t: 'a', u: 0 };
+  } else {
+    const u = q('SELECT * FROM admin_users WHERE username=?').get(username);
+    if (u && checkPass(pw, u.pass_hash)) {
+      if (!u.active) return res.status(403).json({ error: 'এই অ্যাকাউন্টটি বন্ধ করা আছে। সুপার অ্যাডমিনের সাথে যোগাযোগ করুন।' });
+      payload = { t: 'a', u: u.id, pv: u.pw_ver };
+      q('UPDATE admin_users SET last_login=? WHERE id=?').run(now(), u.id);
+    }
+  }
+  if (!payload) {
+    const cur = f && f.until > now() ? f : { n: 0, until: now() + 15 * 60e3 };
+    cur.n++; loginFails.set(ip, cur);
+    return res.status(401).json({ error: 'ইউজারনেম বা পাসওয়ার্ড ভুল' });
+  }
+  loginFails.delete(ip);
+  res.cookie('aid', sign({ ...payload, exp: now() + 12 * 36e5 }), cookieOpts(12 * 36e5));
   res.json({ ok: true });
 });
 app.post('/api/admin/logout', (req, res) => { res.clearCookie('aid'); res.json({ ok: true }); });
 app.get('/api/admin/check', requireAdmin, (req, res) => res.json({ ok: true }));
+app.get('/api/admin/me', requireAdmin, (req, res) => res.json({ ...req.staff, permLabels: PERMS }));
+app.post('/api/admin/me/password', requireAdmin, (req, res) => {
+  if (req.staff.super) return res.status(400).json({ error: 'সুপার অ্যাডমিনের পাসওয়ার্ড সার্ভারের ADMIN_PASSWORD থেকে আসে, এখান থেকে বদলানো যায় না।' });
+  const u = q('SELECT * FROM admin_users WHERE id=?').get(req.staff.id);
+  if (!checkPass(req.body.current || '', u.pass_hash)) return res.status(400).json({ error: 'বর্তমান পাসওয়ার্ড ভুল' });
+  const pw = String(req.body.password || '');
+  if (pw.length < 6) return res.status(400).json({ error: 'নতুন পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের দিন' });
+  q('UPDATE admin_users SET pass_hash=?, pw_ver=pw_ver+1 WHERE id=?').run(hashPass(pw), u.id);
+  res.cookie('aid', sign({ t: 'a', u: u.id, pv: u.pw_ver + 1, exp: now() + 12 * 36e5 }), cookieOpts(12 * 36e5));
+  res.json({ ok: true });
+});
+
+// Team management (super admin only: these routes have no rule in ADMIN_RULES)
+const teamRow = (u) => ({ id: u.id, username: u.username, name: u.name, phone: u.phone, role: u.role, perms: cleanPerms(JSON.parse(u.perms || '[]')),
+  active: !!u.active, created_at: u.created_at, last_login: u.last_login });
+app.get('/api/admin/team', requireAdmin, (req, res) => {
+  res.json({ users: q('SELECT * FROM admin_users ORDER BY id').all().map(teamRow), perms: PERMS, roles: ROLES });
+});
+function teamInput(b, isNew) {
+  const out = {};
+  if (isNew || 'username' in b) {
+    out.username = String(b.username || '').trim().toLowerCase();
+    if (!/^[a-z0-9._-]{3,32}$/.test(out.username)) return { error: 'ইউজারনেম ৩-৩২ অক্ষরের দিন (ইংরেজি ছোট হাতের অক্ষর, সংখ্যা, . _ -)' };
+    if (out.username === 'admin') return { error: '"admin" নামটি সুপার অ্যাডমিনের জন্য রাখা, অন্য নাম দিন' };
+  }
+  if (isNew || 'name' in b) { out.name = String(b.name || '').trim().slice(0, 80); if (!out.name) return { error: 'নাম দিন' }; }
+  if ('phone' in b) out.phone = String(b.phone || '').trim().slice(0, 30);
+  if (isNew || 'role' in b) out.role = ROLES[b.role] ? b.role : 'custom';
+  if (isNew || 'perms' in b) out.perms = JSON.stringify(cleanPerms(b.perms));
+  if (isNew || b.password) {
+    const pw = String(b.password || '');
+    if (pw.length < 6) return { error: 'পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের দিন' };
+    out.pass_hash = hashPass(pw);
+  }
+  if ('active' in b) out.active = b.active ? 1 : 0;
+  return out;
+}
+app.post('/api/admin/team', requireAdmin, (req, res) => {
+  const v = teamInput(req.body, true); if (v.error) return res.status(400).json(v);
+  if (q('SELECT 1 FROM admin_users WHERE username=?').get(v.username)) return res.status(400).json({ error: 'এই ইউজারনেম আগেই নেওয়া হয়েছে' });
+  const id = q('INSERT INTO admin_users(username,name,phone,role,perms,pass_hash,active,created_at) VALUES(?,?,?,?,?,?,1,?)')
+    .run(v.username, v.name, v.phone || '', v.role, v.perms, v.pass_hash, now()).lastInsertRowid;
+  res.json(teamRow(q('SELECT * FROM admin_users WHERE id=?').get(id)));
+});
+app.patch('/api/admin/team/:id', requireAdmin, (req, res) => {
+  const u = q('SELECT * FROM admin_users WHERE id=?').get(req.params.id); if (!u) return res.status(404).json({ error: 'পাওয়া যায়নি' });
+  const v = teamInput(req.body, false); if (v.error) return res.status(400).json(v);
+  if (v.username && v.username !== u.username && q('SELECT 1 FROM admin_users WHERE username=? AND id<>?').get(v.username, u.id)) return res.status(400).json({ error: 'এই ইউজারনেম আগেই নেওয়া হয়েছে' });
+  const keys = Object.keys(v);
+  if (keys.length) q(`UPDATE admin_users SET ${keys.map(k => k + '=?').join(',')}${v.pass_hash || v.active === 0 ? ', pw_ver=pw_ver+1' : ''} WHERE id=?`).run(...keys.map(k => v[k]), u.id);
+  res.json(teamRow(q('SELECT * FROM admin_users WHERE id=?').get(u.id)));
+});
+app.delete('/api/admin/team/:id', requireAdmin, (req, res) => { q('DELETE FROM admin_users WHERE id=?').run(req.params.id); res.json({ ok: true }); });
 
 app.get('/api/admin/overview', requireAdmin, (req, res) => {
   const dayStart = new Date(); dayStart.setHours(0, 0, 0, 0);
@@ -1010,6 +1149,7 @@ CREATE TABLE IF NOT EXISTS quiz_items(id INTEGER PRIMARY KEY, video_id INTEGER N
 CREATE TABLE IF NOT EXISTS quiz_attempts(id INTEGER PRIMARY KEY, video_id INTEGER NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
   student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE, score INTEGER, total INTEGER, time_ms INTEGER, answers TEXT, at INTEGER,
   UNIQUE(video_id, student_id));`);
+try { db.exec('ALTER TABLE questions ADD COLUMN answered_by TEXT'); } catch { /* exists */ }
 function videoForStudent(req, res) {
   const id = Number(req.params.id);
   if (!q("SELECT 1 FROM videos WHERE id=? AND status='ready'").get(id) || !hasAccess(req.student.id, id)) { res.status(403).json({ error: 'এই ভিডিও দেখার অনুমতি নেই' }); return 0; }
@@ -1049,7 +1189,7 @@ app.post('/api/admin/questions/:id', requireAdmin, (req, res) => {
   const row = q('SELECT * FROM questions WHERE id=?').get(req.params.id); if (!row) return res.status(404).json({ error: 'প্রশ্নটি পাওয়া যায়নি' });
   if (req.body.answer !== undefined) {
     const a = String(req.body.answer || '').replace(/\r/g, '').trim().slice(0, 3000);
-    q('UPDATE questions SET answer=?, answered_at=? WHERE id=?').run(a || null, a ? now() : null, row.id);
+    q('UPDATE questions SET answer=?, answered_at=?, answered_by=? WHERE id=?').run(a || null, a ? now() : null, a ? req.staff.name : null, row.id);
   }
   if (req.body.hidden !== undefined) q('UPDATE questions SET hidden=? WHERE id=?').run(req.body.hidden ? 1 : 0, row.id);
   res.json({ ok: true });
